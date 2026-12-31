@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memories that fade: language model memory without stored text</title>
+<meta name="description" content="An early research prototype that stores compressed attention states instead of text, and where it does and does not match text retrieval.">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Memories that fade: language model memory without stored text">
+<meta property="og:description" content="An early research prototype that stores compressed attention states instead of text, and where it does and does not match text retrieval.">
+<meta property="og:url" content="https://nerezo.github.io/memories-that-fade/">
+<link rel="canonical" href="https://nerezo.github.io/memories-that-fade/">
+<style>  :root {
+    --bg: #eef0ee;
+    --surface: #ffffff;
+    --surface-2: #e6e9e6;
+    --text: #141a1f;
+    --text-dim: #566072;
+    --text-faint: #8a93a0;
+    --accent: #b4701f;
+    --accent-2: #2d7a7a;
+    --line: rgba(20,26,31,0.12);
+    --line-strong: rgba(20,26,31,0.22);
+    --font-display: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+    --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b1220;
+      --surface: #111a29;
+      --surface-2: #16213300;
+      --text: #e8ecf1;
+      --text-dim: #9aa6b8;
+      --text-faint: #65718a;
+      --accent: #e8a33d;
+      --accent-2: #5fb3b3;
+      --line: rgba(232,236,241,0.1);
+      --line-strong: rgba(232,236,241,0.18);
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg: #0b1220;
+    --surface: #111a29;
+    --surface-2: #16213300;
+    --text: #e8ecf1;
+    --text-dim: #9aa6b8;
+    --text-faint: #65718a;
+    --accent: #e8a33d;
+    --accent-2: #5fb3b3;
+    --line: rgba(232,236,241,0.1);
+    --line-strong: rgba(232,236,241,0.18);
+  }
+
+
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font-body);line-height:1.65;font-size:16.5px}
+main{max-width:760px;margin:0 auto;padding:6vh 24px 10vh}a{color:var(--accent-2)}
+.back{font-family:var(--font-display);font-size:13px;text-decoration:none}
+h1{font-family:var(--font-display);font-size:clamp(26px,5vw,38px);line-height:1.2;margin:28px 0 10px;text-wrap:balance}
+.by{font-family:var(--font-display);font-size:13px;color:var(--text-dim);border-bottom:1px solid var(--line);padding-bottom:18px;margin:0}
+h2{font-size:24px;margin:48px 0 10px}h3{font-size:19px;margin:36px 0 8px}li{margin:6px 0}
+.tw{overflow-x:auto;margin:18px 0}table{border-collapse:collapse;width:100%;font-size:14.5px;background:var(--surface)}
+th,td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--line)}th{color:var(--text-dim);font-weight:600}td+td{font-variant-numeric:tabular-nums}
+figure{margin:24px 0;padding:18px;background:var(--surface);border:1px solid var(--line)}figcaption span{display:block;font-size:14px;color:var(--text-dim)}
+.key{display:flex;gap:18px;font-size:13px;color:var(--text-dim);margin:10px 0}.key i{display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px}
+.r{display:grid;grid-template-columns:220px 1fr;gap:12px;align-items:center;font-size:14px;margin:8px 0}.t{display:flex;align-items:center;gap:8px}.t i{height:16px;border-radius:0 4px 4px 0}.t b{font-weight:600;white-space:nowrap}
+i.m{background:var(--accent)}i.o{background:var(--text-faint)}
+@media(max-width:560px){.r{grid-template-columns:1fr;gap:2px}}
+</style>
+</head>
+<body>
+<main>
+<a class="back" href="/">← Okan Özeren</a>
+<article>
+<h1>Memories that fade: language model memory without stored text</h1>
+<p class="by">Okan Özeren · 30 December 2026</p>
+<h2 id="summary">Summary</h2>
+<p>Language models usually remember by storing text and reading it again. We are testing a different kind of memory: the model reads a passage once, its internal attention states are compressed and saved, and the text is discarded. When a question arrives, the relevant states go straight back into the model’s attention.</p>
+<p>Each memory also has a strength that changes over time. Unused memories fade gradually, and memories that help answer questions last longer.</p>
+<p>This is an early research prototype, and it has not beaten good text retrieval on accuracy. On 13 real documents, a 4-billion-parameter model answered 51 of 64 questions from latent memory and 51 with semantic text retrieval. On eight longer documents, the compressed memory lost accuracy. A larger, lightly compressed version came close to text retrieval (65 against 66 of 79 questions), but we have not confirmed this on new documents.</p>
+<p>Its main gain so far is size: the saved memory was about 3.5 to 7 times smaller than the model’s full cache, yet still thousands of times larger than the text. It can also begin answering sooner than text retrieval, but not in every test. In earlier tests with a much smaller model, simple keyword retrieval was more accurate.</p>
+<h2 id="how-it-works">How it works</h2>
+<ol type="1">
+<li><strong>Write.</strong> The model reads a passage, and its key-value attention states are compressed into a smaller set of slots and saved to disk.</li>
+<li><strong>Recall.</strong> The question is matched against the stored states themselves, so no separate embedding model is needed. The best matches are placed in the model’s attention.</li>
+<li><strong>Fade.</strong> Strength decays with time. A weaker memory has less influence on the answer and is stored in less detail, and it is deleted only when its strength is nearly gone.</li>
+<li><strong>Reinforce.</strong> When a memory contributes to an answer, it regains strength and decays more slowly afterwards.</li>
+</ol>
+<p>The model’s weights are never changed.</p>
+<h2 id="results-so-far">Results so far</h2>
+<h3 id="short-notes-with-a-small-model">Short notes with a small model</h3>
+<p>Latent memory came close to text retrieval once we improved how the right memory is chosen, but it did not beat it. Tests A to D used SmolLM2-360M-Instruct and 40 short English notes, with a different set of notes and questions for each test. A small pilot with eight notes came first and guided the design.</p>
+<p><strong>Test A: original recall method</strong></p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>Correct (of 120)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>No memory</td>
+<td>1</td>
+</tr>
+<tr class="even">
+<td>All 40 notes as text in the prompt</td>
+<td>54</td>
+</tr>
+<tr class="odd">
+<td>Text retrieval, keyword (BM25), 1 note</td>
+<td>115</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25), 2 notes</td>
+<td>105</td>
+</tr>
+<tr class="odd">
+<td>Text retrieval, embeddings (MiniLM), 2 notes</td>
+<td>101</td>
+</tr>
+<tr class="even">
+<td>Latent, uncompressed, 2 memories</td>
+<td>80</td>
+</tr>
+<tr class="odd">
+<td>Latent, 2x compression, 2 memories</td>
+<td>86</td>
+</tr>
+<tr class="even">
+<td>Latent, 4x compression, 2 memories</td>
+<td>29</td>
+</tr>
+</tbody>
+</table></div>
+<p>Choosing the wrong memory was the main source of error. When we supplied the correct memory by hand, latent memory answered 115 uncompressed, 116 at 2x and 94 at 4x.</p>
+<p><strong>Test B: improved recall method</strong></p>
+<p>We tuned recall on a separate question set, then measured on a set of 120 questions not used before. Scores from different tests should not be compared directly, because the questions differ.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>Correct (of 120)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Text retrieval, keyword (BM25), 1 note</td>
+<td>111</td>
+</tr>
+<tr class="even">
+<td>Latent, 2x compression, 1 memory</td>
+<td>106</td>
+</tr>
+<tr class="odd">
+<td>Latent, 3x compression, 1 memory</td>
+<td>102</td>
+</tr>
+<tr class="even">
+<td>Latent, 2x compression, 2 memories</td>
+<td>68</td>
+</tr>
+<tr class="odd">
+<td>Latent, 4x compression, 2 memories</td>
+<td>60</td>
+</tr>
+<tr class="even">
+<td>Latent, 2x compression, 2 memories, original recall method</td>
+<td>77</td>
+</tr>
+</tbody>
+</table></div>
+<p>The improved method ranked the correct memory first for 112 of 120 questions at 2x, up from 92. Recalling a second memory lowered accuracy sharply, even though the correct one was almost always included.</p>
+<p>In the best latent setting, a recalled memory took about 15 attention slots, against 29 tokens for the same note as text. In this test alone, the gap between 111 and 106 was not statistically significant (paired exact test, p = 0.40).</p>
+<p><strong>Test C: recalling several memories</strong></p>
+<p>We then reduced the influence of extra memories when recall was less confident in them. The setting was chosen on a separate development set and measured on another unused set: 120 questions about one note and 60 that need facts from two notes. All latent results use 2x compression.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>One-note questions (of 120)</th>
+<th>Two-note questions (of 60)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Text retrieval, keyword (BM25), 1 note</td>
+<td>114</td>
+<td>0</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25), 2 notes</td>
+<td>102</td>
+<td>28</td>
+</tr>
+<tr class="odd">
+<td>Latent, 1 memory</td>
+<td>103</td>
+<td>1</td>
+</tr>
+<tr class="even">
+<td>Latent, 2 memories, no adjustment</td>
+<td>67</td>
+<td>14</td>
+</tr>
+<tr class="odd">
+<td>Latent, 2 memories, adjusted</td>
+<td>104</td>
+<td>12</td>
+</tr>
+<tr class="even">
+<td>Latent, 4 memories, adjusted</td>
+<td>101</td>
+<td>10</td>
+</tr>
+</tbody>
+</table></div>
+<p>The adjustment removed the harm from extra memories on one-note questions. It did not help the model combine memories: on two-note questions, text retrieval was significantly better (28 against 12, p = 0.004). Part of the gap is recall: both needed notes were found for 35 of 60 questions with latent memory and 54 with text.</p>
+<p>Text retrieval with one note also beat latent memory with one memory here (114 against 103, p = 0.02). Pooling Tests B and C gives 225 against 209 of 240 (p = 0.02).</p>
+<p><strong>Test D: finding the second memory</strong></p>
+<p>We improved how the second memory is found and measured again on another unused set. All latent results use 2x compression, two memories and the adjustment from Test C.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>One-note questions (of 120)</th>
+<th>Two-note questions (of 60)</th>
+<th>Both needed notes found (of 60)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Text retrieval, keyword (BM25), 1 note</td>
+<td>111</td>
+<td>1</td>
+<td>0</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25), 2 notes</td>
+<td>108</td>
+<td>26</td>
+<td>53</td>
+</tr>
+<tr class="odd">
+<td>Latent, method from Test C</td>
+<td>105</td>
+<td>11</td>
+<td>42</td>
+</tr>
+<tr class="even">
+<td>Latent, improved search</td>
+<td>106</td>
+<td>18</td>
+<td>56</td>
+</tr>
+<tr class="odd">
+<td>Latent, improved search, refreshed while answering</td>
+<td>108</td>
+<td>19</td>
+<td>56</td>
+</tr>
+</tbody>
+</table></div>
+<p>The improved search found both notes about as often as text retrieval, but the model still answered fewer than a third of the two-note questions. The rise from 11 to 18 is not statistically significant (p = 0.09), and refreshing the search while answering made no clear difference. Text retrieval answered more (26 against 18), but this gap is not significant either (p = 0.13). With 60 questions, that does not show the two are equal.</p>
+<h3 id="whole-documents-with-a-larger-model">Whole documents with a larger model</h3>
+<p>We then used Qwen3-4B and stored a whole document as one memory, with 2x compression and 4-bit storage unless noted. This suits a document that is asked about many times. Everything ran on a CPU, so times are only comparable within the same test.</p>
+<p><strong>Test E: made-up documents</strong></p>
+<p>Two generated documents of about 1,100 tokens, with 60 questions in total. A third of the questions shared no key words with the document.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>Correct (of 60)</th>
+<th>Time to first token</th>
+<th>Size on disk</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Latent memory</td>
+<td>53</td>
+<td>0.7 s</td>
+<td>23.5 MB</td>
+</tr>
+<tr class="even">
+<td>Full cache, uncompressed</td>
+<td>52</td>
+<td>0.7 s</td>
+<td>163 MB</td>
+</tr>
+<tr class="odd">
+<td>Reading the text for every question</td>
+<td>52</td>
+<td>8.3 s</td>
+<td>4 KB</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25)</td>
+<td>40</td>
+<td>1.0 s</td>
+<td>4 KB</td>
+</tr>
+</tbody>
+</table></div>
+<p>Keyword retrieval failed on almost all of the questions without shared words. We did not test semantic retrieval here, so this result should not be read as a win over text retrieval in general.</p>
+<p><strong>Test F: shorter real documents</strong></p>
+<p>Thirteen Wikipedia articles and scientific papers of 1,600 to 3,300 tokens, from two public question sets, SQuAD and QASPER. Text retrieval used the three best-matching paragraphs. Times are medians.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>Correct (of 64)</th>
+<th>Time to first token</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>No document</td>
+<td>11</td>
+<td>0.6 s</td>
+</tr>
+<tr class="even">
+<td>Latent memory</td>
+<td>51</td>
+<td>1.2 s</td>
+</tr>
+<tr class="odd">
+<td>Full cache, uncompressed</td>
+<td>54</td>
+<td>0.9 s</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25)</td>
+<td>45</td>
+<td>4.2 s</td>
+</tr>
+<tr class="odd">
+<td>Text retrieval, semantic (MiniLM)</td>
+<td>51</td>
+<td>4.4 s</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, both combined</td>
+<td>51</td>
+<td>4.5 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>None of the accuracy differences between latent memory and the other methods that used the document is statistically significant. The sample is too small to show that they are equal. Latent memory took 51 MB per document, against 357 MB for the full cache.</p>
+<p><strong>Test G: longer real documents</strong></p>
+<p>Eight documents of 9,000 to 14,000 tokens from the same two sources, with 79 questions. We tried reading the whole memory, and reading only the sections that best matched the question.</p>
+<div class="tw"><table>
+<thead>
+<tr class="header">
+<th>Condition</th>
+<th>Correct (of 79)</th>
+<th>Median size per document</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Latent memory, 2x compression, whole</td>
+<td>58</td>
+<td>197 MB</td>
+</tr>
+<tr class="even">
+<td>Latent memory, 2x compression, 4 sections</td>
+<td>57</td>
+<td>197 MB</td>
+</tr>
+<tr class="odd">
+<td>Latent memory, 4-bit storage only, 4 sections</td>
+<td>62</td>
+<td>394 MB</td>
+</tr>
+<tr class="even">
+<td>Latent memory, 4-bit storage only, 8 sections</td>
+<td>65</td>
+<td>394 MB</td>
+</tr>
+<tr class="odd">
+<td>Full cache, uncompressed</td>
+<td>67</td>
+<td>1,399 MB</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, keyword (BM25)</td>
+<td>66</td>
+<td>Text only</td>
+</tr>
+<tr class="odd">
+<td>Text retrieval, semantic (MiniLM)</td>
+<td>62</td>
+<td>Text and a small index</td>
+</tr>
+<tr class="even">
+<td>Text retrieval, both combined</td>
+<td>66</td>
+<td>Text and a small index</td>
+</tr>
+</tbody>
+</table></div>
+<figure><figcaption><strong>Accuracy on longer real documents</strong><span>Test G: correct answers out of 79 questions</span></figcaption><div class="key"><span><i class="m"></i>Latent memory</span><span><i class="o"></i>Other methods</span></div><div class="r" title="Full cache, uncompressed: 67"><span class="n">Full cache, uncompressed</span><span class="t"><i class="o" style="width:67.8%"></i><b>67</b></span></div><div class="r" title="Text retrieval, keyword: 66"><span class="n">Text retrieval, keyword</span><span class="t"><i class="o" style="width:66.8%"></i><b>66</b></span></div><div class="r" title="Text retrieval, combined: 66"><span class="n">Text retrieval, combined</span><span class="t"><i class="o" style="width:66.8%"></i><b>66</b></span></div><div class="r" title="Latent, 4-bit only, 8 sections: 65"><span class="n">Latent, 4-bit only, 8 sections</span><span class="t"><i class="m" style="width:65.8%"></i><b>65</b></span></div><div class="r" title="Text retrieval, semantic: 62"><span class="n">Text retrieval, semantic</span><span class="t"><i class="o" style="width:62.8%"></i><b>62</b></span></div><div class="r" title="Latent, 4-bit only, 4 sections: 62"><span class="n">Latent, 4-bit only, 4 sections</span><span class="t"><i class="m" style="width:62.8%"></i><b>62</b></span></div><div class="r" title="Latent, 2x, whole: 58"><span class="n">Latent, 2x, whole</span><span class="t"><i class="m" style="width:58.7%"></i><b>58</b></span></div><div class="r" title="Latent, 2x, 4 sections: 57"><span class="n">Latent, 2x, 4 sections</span><span class="t"><i class="m" style="width:57.7%"></i><b>57</b></span></div></figure><figure><figcaption><strong>Size on disk</strong><span>Test G: median per document. The text itself is thousands of times smaller.</span></figcaption><div class="key"><span><i class="m"></i>Latent memory</span><span><i class="o"></i>Other methods</span></div><div class="r" title="Full cache, uncompressed: 1,399 MB"><span class="n">Full cache, uncompressed</span><span class="t"><i class="o" style="width:80.0%"></i><b>1,399 MB</b></span></div><div class="r" title="Latent, 4-bit only: 394 MB"><span class="n">Latent, 4-bit only</span><span class="t"><i class="m" style="width:22.5%"></i><b>394 MB</b></span></div><div class="r" title="Latent, 2x compression: 197 MB"><span class="n">Latent, 2x compression</span><span class="t"><i class="m" style="width:11.3%"></i><b>197 MB</b></span></div></figure><p>With 2x compression, the whole memory was significantly less accurate than the full cache (58 against 67, p = 0.01). Reading only four sections was also less accurate than combined text retrieval (57 against 66, p = 0.05).</p>
+<p>Keeping every token and only reducing storage precision recovered most of the loss. With eight sections, it did not differ significantly from text retrieval or the full cache. We added this version after seeing results from four of the eight documents, so it still needs a test on new ones.</p>
+<p>Speed results were mixed. In one run, the 2x memory read in four sections began answering in 1.2 seconds, against 4.5 seconds for keyword retrieval. In an earlier run on part of the same questions, retrieval took 2.5 seconds and the whole memory 2.7. We therefore do not claim a fixed speed advantage on long documents.</p>
+<h3 id="fading-and-reinforcement">Fading and reinforcement</h3>
+<p>We tested these in a small three-layer model trained to look up made-up facts. The results show how the mechanism behaves, not how well it works on real language. Figures are averages over five random seeds.</p>
+<ul>
+<li><strong>Conflicting facts:</strong> two memories gave different answers to the same question. With equal strength, the model gave the newer answer 50% of the time. With the older memory set to a tenth of its strength, that rose to 90%, and nothing was deleted.</li>
+<li><strong>Thirty simulated days:</strong> accuracy was 80% for memories used every three days and 31% for memories never used. Storage shrank to 29% of its starting size.</li>
+</ul>
+<h2 id="limitations">Limitations</h2>
+<ul>
+<li><strong>Size:</strong> latent memory takes thousands of times more space than text. A 1,100-token document took 23.5 MB with the larger model, against about 4 KB as text. For an equal storage budget, text wins clearly.</li>
+<li><strong>Slow to write:</strong> turning a document into a memory took about 1.5 minutes for the shorter real documents and between 3 and 12 minutes for the longer ones on a CPU. It pays off only when the same document is asked about many times.</li>
+<li><strong>Test data:</strong> Tests A to E used generated notes, and in Tests A to D these share exact words with the questions, which favours keyword retrieval. The set used to tune recall came from the same templates. Tests F and G used real text, but only 21 documents and 143 questions.</li>
+<li><strong>Combining memories:</strong> with the small model, questions that need facts from two notes remained an open problem. Even when both memories were found, the model often failed to use them together.</li>
+<li><strong>Compression method:</strong> our fitting step has not beaten simply keeping a well-chosen subset of the original states.</li>
+<li><strong>Useful memories fade too:</strong> regularly used memories still lost accuracy over the 30 simulated days.</li>
+<li><strong>One model at a time:</strong> a memory written by one model cannot be read by another. The method needs access to the model’s internals, so it does not work through closed APIs.</li>
+<li><strong>Privacy:</strong> discarding the text does not make a memory private. The saved states should be treated as if the content could be recovered.</li>
+</ul>
+<h2 id="related-work">Related work</h2>
+<p>Most of the individual ideas have been published. What we are exploring is their combination: persistent latent memories whose strength changes with time and use and directly sets their influence on attention. We have not found this combination in a brief literature search, which was not a systematic review.</p>
+<ul>
+<li><a href="https://hazyresearch.stanford.edu/blog/2025-06-08-cartridges">Cartridges</a> trains small, reusable key-value caches for long documents.</li>
+<li><a href="https://arxiv.org/pdf/2609.35621">Cartridges++</a> reduces the harm such caches cause on unrelated questions.</li>
+<li><a href="https://arxiv.org/html/2602.16284v1">Attention Matching</a> compresses key-value caches without gradient training.</li>
+<li><a href="https://arxiv.org/pdf/2607.10582">MemDecay</a> uses time decay to choose which cache entries to evict within a single context.</li>
+<li><a href="https://arxiv.org/html/2601.18642v2">FadeMem</a> gives agent memories decay and reinforcement, and stores them as text.</li>
+<li><a href="https://arxiv.org/html/2603.22329">Trained Persistent Memory</a> adds a trained latent memory to a frozen model.</li>
+</ul>
+<h2 id="status">Status</h2>
+<p>The code is not public. We are interested in hearing from people who work on model memory, cache compression or long-running agents.</p>
+<p>Contact: <a href="mailto:okanozeren@gmail.com">okanozeren@gmail.com</a></p>
+
+</article>
+</main>
+</body>
+</html>

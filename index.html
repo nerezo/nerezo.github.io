@@ -262,6 +262,8 @@
   }
   .entry li { margin-bottom: 4px; }
   .entry li::marker { color: var(--text-faint); }
+  .entry a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: 3px; }
+  .entry a:hover, .entry a:focus-visible { color: var(--accent); }
 
   /* ---------- stack ---------- */
   .stack-grid {
@@ -415,8 +417,26 @@
     </div>
   </section>
 
+  <section class="research reveal">
+    <div class="section-head"><span class="tag">03</span><h2>research</h2></div>
+    <div class="log">
+
+      <div class="entry">
+        <div class="entry-head">
+          <span class="entry-org"><a href="/memories-that-fade/">Memories that fade</a></span>
+          <span class="entry-role">early research prototype</span>
+        </div>
+        <ul>
+          <li>Language model memory that stores compressed attention states instead of text</li>
+          <li>Question-by-question results on <a href="https://github.com/nerezo/memories-that-fade">GitHub</a></li>
+        </ul>
+      </div>
+
+    </div>
+  </section>
+
   <section class="stack reveal">
-    <div class="section-head"><span class="tag">03</span><h2>stack</h2></div>
+    <div class="section-head"><span class="tag">04</span><h2>stack</h2></div>
     <div class="stack-grid">
       <div class="stack-row">
         <div class="stack-label">languages</div>
@@ -446,7 +466,7 @@
   </section>
 
   <section class="education reveal">
-    <div class="section-head"><span class="tag">04</span><h2>education</h2></div>
+    <div class="section-head"><span class="tag">05</span><h2>education</h2></div>
     <div class="edu-row">
       <span class="school">Çanakkale Onsekiz Mart University</span>
       <span class="where">Türkiye</span>

@@ -77,15 +77,16 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <p class="by">Okan Özeren · 30 December 2026 · Updated 1 January 2027</p>
 <h2 id="summary">Summary</h2>
 <p>Language models usually remember by storing text and reading it again. We are testing a different kind of memory: the model reads a passage once, its internal attention states are compressed and saved, and the text is discarded. When a question arrives, the relevant states go straight back into the model’s attention.</p>
-<p>Each memory also has a strength that changes over time. Unused memories fade gradually, and memories that help answer questions last longer.</p>
+<p>Each memory also has a strength that changes over time. We expected unused memories to fade and useful ones to last longer. Only part of that worked.</p>
 <p>This is an early research prototype, and it has not beaten good text retrieval on accuracy. On 13 real documents, a 4-billion-parameter model answered 51 of 64 questions from latent memory and 51 with semantic text retrieval. On longer documents, 2x compression lost accuracy. A larger version, which only reduces storage precision, held up better. On ten new documents it answered 110 of 140 questions, against 105 for combined text retrieval and 111 for the full cache. The gap to combined retrieval is not statistically significant.</p>
+<p>Fading helped when facts changed. In a made-up stream of notes, the model gave the current value for all 72 changed facts, against 34 without fading. On 60 questions about realistic conversations it rose from 28 to 40 correct, but dated text retrieval reached 43. Strengthening memories through use did not help as we expected, because often-used old facts crowded out new ones.</p>
 <p>Its main gain so far is size: the saved memory was about 3.5 to 7 times smaller than the model’s full cache, yet still thousands of times larger than the text. In our most careful timing test it began answering about twice as fast as text retrieval, but complete answers took about as long. Earlier timing results were mixed. In earlier tests with a much smaller model, simple keyword retrieval was more accurate.</p>
 <h2 id="how-it-works">How it works</h2>
 <ol type="1">
 <li><strong>Write.</strong> The model reads a passage, and its key-value attention states are compressed into a smaller set of slots and saved to disk.</li>
 <li><strong>Recall.</strong> The question is matched against the stored states themselves, so no separate embedding model is needed. The best matches are placed in the model’s attention.</li>
-<li><strong>Fade.</strong> Strength decays with time. A weaker memory has less influence on the answer and is stored in less detail, and it is deleted only when its strength is nearly gone.</li>
-<li><strong>Reinforce.</strong> When a memory contributes to an answer, it regains strength and decays more slowly afterwards.</li>
+<li><strong>Fade.</strong> Strength decays with time. When several memories answer the same question, the older ones have less influence. Our first version weakened every old memory and stored it in less detail, which did harm (Test K).</li>
+<li><strong>Reinforce.</strong> When a memory contributes to an answer, it regains strength. In the current version this only affects which memories are kept when space is short, not which one is believed.</li>
 </ol>
 <p>The model’s weights are never changed.</p>
 <h2 id="results-so-far">Results so far</h2>
@@ -417,22 +418,115 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 </tbody></table></div>
 <p>Latent memory was significantly more accurate than semantic retrieval alone (p = 0.004). Its differences from combined retrieval (p = 0.36), keyword retrieval (p = 0.15) and the full cache (p = 1.0) are not significant, so this is not a win over text retrieval in general.</p>
 <p>It began answering before combined retrieval on 139 of 140 questions, by a median factor of 2.1. Complete answers took about the same time (12.7 against 13.0 seconds). The memory took about 432 MB per document, against about 1,530 MB for the full cache.</p>
+<h3 id="merging-memories-offline">Merging memories offline</h3>
+<p>Questions that need two notes were our weakest point, so we tried merging related memories while the system is idle, loosely inspired by sleep. The model retells two memories from their saved states, and the retellings are encoded together as one. Both tests used SmolLM2-360M-Instruct and 2x compression.</p>
+<p><strong>Test I: replacing the originals</strong></p>
+<p>We chose the pairs by hand and deleted the original memories after merging.</p>
+<div class="tw"><table>
+<thead><tr><th>Condition</th><th>Two-note questions (of 60)</th><th>One-note questions (of 80)</th></tr></thead>
+<tbody>
+<tr><td>Separate memories</td><td>22</td><td>75</td></tr>
+<tr><td>Merged from retellings</td><td>29</td><td>57</td></tr>
+<tr><td>Merged from the original text</td><td>38</td><td>57</td></tr>
+<tr><td>Text retrieval, keyword (BM25), 2 notes</td><td>39</td><td>73</td></tr>
+</tbody></table></div>
+<p>This failed. The gain on two-note questions is not significant (p = 0.30), while the loss on one-note questions is (p &lt; 0.001). Most of that loss came from merged memories being harder to find.</p>
+<p><strong>Test J: keeping the originals</strong></p>
+<p>We then kept the original memories and read the merged one only when both originals were recalled.</p>
+<div class="tw"><table>
+<thead><tr><th>Condition</th><th>Two-note questions (of 120)</th><th>One-note questions (of 160)</th></tr></thead>
+<tbody>
+<tr><td>No merging</td><td>37</td><td>146</td></tr>
+<tr><td>Merged, pairs chosen by hand</td><td>46</td><td>146</td></tr>
+<tr><td>Merged, pairs found from past questions</td><td>48</td><td>146</td></tr>
+<tr><td>Text retrieval, keyword (BM25), 2 notes</td><td>63</td><td>144</td></tr>
+</tbody></table></div>
+<p>The loss disappeared, but the gain is still not significant (p = 0.10) and text retrieval stayed ahead (63 against 48, p = 0.04). Storage grew about 1.9 times. The past questions covered the same pairs as the test, which favours merging.</p>
 <h3 id="fading-and-reinforcement">Fading and reinforcement</h3>
-<p>We tested these in a small three-layer model trained to look up made-up facts. The results show how the mechanism behaves, not how well it works on real language. Figures are averages over five random seeds.</p>
+<p><strong>First trial in a tiny model</strong></p>
+<p>We first tested fading and reinforcement in a small three-layer model trained to look up made-up facts. The results show how the mechanism behaves, not how well it works on real language. Figures are averages over five random seeds.</p>
 <ul>
 <li><strong>Conflicting facts:</strong> two memories gave different answers to the same question. With equal strength, the model gave the newer answer 50% of the time. With the older memory set to a tenth of its strength, that rose to 90%, and nothing was deleted.</li>
 <li><strong>Thirty simulated days:</strong> accuracy was 80% for memories used every three days and 31% for memories never used. Storage shrank to 29% of its starting size.</li>
 </ul>
+<p><strong>Test K: facts that change</strong></p>
+<p>We repeated the idea with Qwen3-4B on a made-up stream of 52 notes over 60 simulated days. Twelve notes replaced earlier ones, 14 were asked about often and 14 never. Settings were fixed on two other streams, and the results come from three new ones. Latent memories used 2x compression and 4-bit storage. An answer counts only if it gives the new value and not the old one.</p>
+<div class="tw"><table>
+<thead><tr><th>Condition</th><th>Changed facts (of 72)</th><th>Often asked (of 42)</th><th>Never asked (of 42)</th></tr></thead>
+<tbody>
+<tr><td>No fading</td><td>34</td><td>41</td><td>42</td></tr>
+<tr><td>Fading with age</td><td>72</td><td>41</td><td>42</td></tr>
+<tr><td>Strengthened by use</td><td>46</td><td>41</td><td>42</td></tr>
+<tr><td>Use decides what is kept, age what is believed</td><td>72</td><td>41</td><td>42</td></tr>
+<tr><td>Fading with age, old memories stored in less detail</td><td>48</td><td>32</td><td>25</td></tr>
+<tr><td>Our first design</td><td>22</td><td>34</td><td>1</td></tr>
+<tr><td>Text retrieval, keyword (BM25)</td><td>6</td><td>42</td><td>42</td></tr>
+<tr><td>Text retrieval, keyword (BM25), dated</td><td>53</td><td>42</td><td>42</td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>What worked:</strong> fading with age corrected 38 answers and broke none (p &lt; 0.001). It also beat text retrieval with dates and an instruction to use the most recent note (p &lt; 0.001).</li>
+<li><strong>What failed first:</strong> our first design compared strength across all memories, so facts nobody had asked about could no longer be found. Comparing only memories that answer the same question fixed this.</li>
+<li><strong>Storing old memories in less detail did harm:</strong> it lost 50 correct answers out of 156 and gained none.</li>
+<li><strong>Not a new ability:</strong> any system that stores dates can prefer the newest note. What this adds is finding the conflicting memories without reading their text.</li>
+</ul>
+<p>We expected use to make important memories easier to recall, as in people. Instead, an old fact that had been asked about often became stronger than its replacement. Frequent use does not mean that a fact is still true.</p>
+<p><strong>Test L: half the storage</strong></p>
+<p>With the same streams, we kept only half of the memories and compared rules for choosing them. In every case, age decided which memory was believed.</p>
+<div class="tw"><table>
+<thead><tr><th>Memories kept</th><th>Changed facts (of 72)</th><th>Often asked (of 42)</th><th>Never asked (of 42)</th></tr></thead>
+<tbody>
+<tr><td>Most strengthened by use</td><td>44</td><td>41</td><td>1</td></tr>
+<tr><td>Most recently used</td><td>70</td><td>36</td><td>1</td></tr>
+<tr><td>Newest</td><td>65</td><td>9</td><td>10</td></tr>
+<tr><td>Random</td><td>39</td><td>19</td><td>19</td></tr>
+</tbody></table></div>
+<p>Strengthening protected often-asked facts better than keeping the newest or a random half. Over all questions it lost to the simple rule of keeping the most recently used memories (p &lt; 0.001).</p>
+<p><strong>Test M: realistic conversations</strong></p>
+<p>We used the knowledge-update questions of <a href="https://github.com/xiaowu0162/LongMemEval">LongMemEval</a>, where a user mentions something and later changes it. Settings were chosen on 18 questions and measured on the other 60. All latent results use 4-bit storage only.</p>
+<div class="tw"><table>
+<thead><tr><th>Condition</th><th>All (of 60)</th><th>Current value (of 44)</th><th>Earlier value (of 10)</th><th>No answer exists (of 6)</th></tr></thead>
+<tbody>
+<tr><td>Latent memory, no fading</td><td>28</td><td>24</td><td>3</td><td>1</td></tr>
+<tr><td>Latent memory, fading with age</td><td>40</td><td>36</td><td>3</td><td>1</td></tr>
+<tr><td>Text retrieval, keyword (BM25)</td><td>40</td><td>35</td><td>5</td><td>0</td></tr>
+<tr><td>Text retrieval, keyword (BM25), dated</td><td>43</td><td>34</td><td>8</td><td>1</td></tr>
+</tbody></table></div>
+<p>Fading helped latent memory (40 against 28, p = 0.008), but it did not beat text retrieval. The gap to dated retrieval is not significant either (p = 0.65). Fading was weak when a question asked for an earlier value, such as a previous record. The threshold for spotting conflicting memories also had to be tuned again for conversations.</p>
+<h3 id="smaller-trials">Smaller trials</h3>
+<p>Most of these used development questions or few examples, so they guided our choices but prove little.</p>
+<ul>
+<li><strong>2-bit storage:</strong> correct answers fell from 33 of 40 at 16 bits to 29, while 4-bit storage gave 34.</li>
+<li><strong>Placing recalled memories one after another:</strong> 41 of 120 correct with the small model, against 68 when they share positions.</li>
+<li><strong>Letting memories suppress each other more strongly:</strong> no change (32 of 48 each time).</li>
+<li><strong>A larger model:</strong> on the same two-note questions, Qwen3-4B answered 44 of 60 and the small model 15. Text retrieval with Qwen3-4B answered 52.</li>
+<li><strong>Finding notes without shared words:</strong> learned recall found the right note for 21 of 26 questions, a separate embedding model for 16 and keyword search for 1.</li>
+<li><strong>Compressing in windows:</strong> writing a 3,756-token document took 2.5 minutes instead of 24, with the same 8 of 9 answers correct.</li>
+</ul>
+
 <h2 id="limitations">Limitations</h2>
 <ul>
 <li><strong>Size:</strong> latent memory takes thousands of times more space than text. A 1,100-token document took 23.5 MB with the larger model, against about 4 KB as text. For an equal storage budget, text wins clearly.</li>
 <li><strong>Slow to write:</strong> turning a document into a memory took about 1.5 minutes for the shorter real documents and between 3 and 12 minutes for the longer ones on a CPU. It pays off only when the same document is asked about many times.</li>
-<li><strong>Test data:</strong> Tests A to E used generated notes, and in Tests A to D these share exact words with the questions, which favours keyword retrieval. The set used to tune recall came from the same templates. Tests F to H used real text, but only 31 documents and 283 questions.</li>
+<li><strong>Test data:</strong> Tests A to E used generated notes, and in Tests A to D these share exact words with the questions, which favours keyword retrieval. The set used to tune recall came from the same templates. Tests F to H used real text, but only 31 documents and 283 questions. Tests I to L used generated notes, and Test L assumes that what was asked before will be asked again.</li>
+<li><strong>Scoring of conversations:</strong> in Test M an AI model (Claude) scored the answers without seeing which method gave them. No person checked the scores. We split the questions into current, earlier and no answer after seeing the results.</li>
+<li><strong>Keyword retrieval only:</strong> Tests I to M compare against keyword retrieval. Semantic or combined retrieval might do better.</li>
+<li><strong>Reinforcement is only partly tested:</strong> the conversations contain no repeated use, so we could not test it there.</li>
 <li><strong>Combining memories:</strong> with the small model, questions that need facts from two notes remained an open problem. Even when both memories were found, the model often failed to use them together.</li>
 <li><strong>Compression method:</strong> our fitting step has not beaten simply keeping a well-chosen subset of the original states.</li>
-<li><strong>Useful memories fade too:</strong> regularly used memories still lost accuracy over the 30 simulated days.</li>
+<li><strong>Useful memories fade too:</strong> in the tiny model, regularly used memories still lost accuracy over the 30 simulated days.</li>
 <li><strong>One model at a time:</strong> a memory written by one model cannot be read by another. The method needs access to the model’s internals, so it does not work through closed APIs.</li>
 <li><strong>Privacy:</strong> discarding the text does not make a memory private. The saved states should be treated as if the content could be recovered.</li>
+</ul>
+<h2 id="what-could-be-improved">What could be improved</h2>
+<p>We have not tested these ideas. They are listed in the order we would try them.</p>
+<ul>
+<li><strong>Smaller files:</strong> size is the biggest weakness. Different parts of the model may tolerate different precision, so some could use fewer than 4 bits. Lossless compression could be added on top.</li>
+<li><strong>Better storage layout:</strong> the states could be saved in small blocks, with a light database holding their addresses and dates, so that only the needed sections are read. A database or hash store would not shrink the data by itself. Hashing only avoids saving identical blocks twice.</li>
+<li><strong>Rebuilding rarely used memories:</strong> the system could keep only the text of memories that are seldom used and recreate their states when needed. This could save the most space, but it gives up the idea of discarding the text and makes the first answer slow.</li>
+<li><strong>Better reinforcement:</strong> when a fact changes, the new memory could inherit the strength of the old one. The choice of what to keep could combine how often and how recently a memory was used.</li>
+<li><strong>Questions about the past:</strong> the system should notice when a question asks for an earlier value and then prefer the older memory.</li>
+<li><strong>Combining memories:</strong> the model often finds both memories but uses only one. Encoding related notes together when they are written may help.</li>
+<li><strong>Stronger tests:</strong> more models, a GPU, more real conversations and scores checked by people.</li>
 </ul>
 <h2 id="related-work">Related work</h2>
 <p>Most of the individual ideas have been published. What we are exploring is their combination: persistent latent memories whose strength changes with time and use and directly sets their influence on attention. We have not found this combination in a brief literature search, which was not a systematic review.</p>

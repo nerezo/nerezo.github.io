@@ -74,17 +74,18 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <a class="back" href="/">← Okan Özeren</a>
 <article>
 <h1>Memories that fade: language model memory without stored text</h1>
-<p class="by">Okan Özeren · 30 December 2026 · Updated 1 January 2027</p>
+<p class="by">Okan Özeren · 30 December 2026 · Updated 2 January 2027</p>
 <h2 id="summary">Summary</h2>
 <p>Language models usually remember by storing text and reading it again. We are testing a different kind of memory: the model reads a passage once, its internal attention states are compressed and saved, and the text is discarded. When a question arrives, the relevant states go straight back into the model’s attention.</p>
 <p>Each memory also has a strength that changes over time. We expected unused memories to fade and useful ones to last longer. Only part of that worked.</p>
 <p>This is an early research prototype, and it has not beaten good text retrieval on accuracy. On 13 real documents, a 4-billion-parameter model answered 51 of 64 questions from latent memory and 51 with semantic text retrieval. On longer documents, 2x compression lost accuracy. A larger version, which only reduces storage precision, held up better. On ten new documents it answered 110 of 140 questions, against 105 for combined text retrieval and 111 for the full cache. The gap to combined retrieval is not statistically significant.</p>
 <p>Fading helped when facts changed. In a made-up stream of notes, the model gave the current value for all 72 changed facts, against 34 without fading. On 60 questions about realistic conversations it rose from 28 to 40 correct, but dated text retrieval reached 43. Strengthening memories through use did not help as we expected, because often-used old facts crowded out new ones.</p>
-<p>Its main gain so far is size: the saved memory was about 3.5 to 7 times smaller than the model’s full cache, yet still thousands of times larger than the text. In our most careful timing test it began answering about twice as fast as text retrieval, but complete answers took about as long. Earlier timing results were mixed. In earlier tests with a much smaller model, simple keyword retrieval was more accurate.</p>
+<p>Its clearest gain is size. Using compression steps published by others, we shrank the memory of a long document from 428 MB to 44 MB, about 34 times smaller than the model’s full cache. On 12 new documents it answered 203 of 252 questions, against 207 before. It also needs one shared 173 MB file, and the text itself is still about a thousand times smaller.</p>
+<p>In two side-by-side timing tests, latent memory began answering about twice as fast as text retrieval, but complete answers took about as long. Earlier timing results were mixed. In earlier tests with a much smaller model, simple keyword retrieval was more accurate.</p>
 <h2 id="how-it-works">How it works</h2>
 <ol type="1">
 <li><strong>Write.</strong> The model reads a passage, and its key-value attention states are compressed into a smaller set of slots and saved to disk.</li>
-<li><strong>Recall.</strong> The question is matched against the stored states themselves, so no separate embedding model is needed. The best matches are placed in the model’s attention.</li>
+<li><strong>Recall.</strong> The question is matched against the stored states themselves. For short notes this needs no separate embedding model. For long documents we also use a small one (Test N). The best matches are placed in the model’s attention.</li>
 <li><strong>Fade.</strong> Strength decays with time. When several memories answer the same question, the older ones have less influence. Our first version weakened every old memory and stored it in less detail, which did harm (Test K).</li>
 <li><strong>Reinforce.</strong> When a memory contributes to an answer, it regains strength. In the current version this only affects which memories are kept when space is short, not which one is believed.</li>
 </ol>
@@ -416,7 +417,7 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <tr><td>Text retrieval, keyword (BM25)</td><td>102</td><td>5.4 s</td></tr>
 <tr><td>Text retrieval, semantic (MiniLM)</td><td>94</td><td>5.2 s</td></tr>
 </tbody></table></div>
-<p>Latent memory was significantly more accurate than semantic retrieval alone (p = 0.004). Its differences from combined retrieval (p = 0.36), keyword retrieval (p = 0.15) and the full cache (p = 1.0) are not significant, so this is not a win over text retrieval in general.</p>
+<p>Latent memory was significantly more accurate than semantic retrieval alone (p = 0.004). Its differences from combined retrieval (p = 0.36), keyword retrieval (p = 0.15) and the full cache (p = 1.0) are not significant, so this is not a win over text retrieval in general. Latent memory also read eight sections, while text retrieval read three paragraphs (see Test N).</p>
 <p>It began answering before combined retrieval on 139 of 140 questions, by a median factor of 2.1. Complete answers took about the same time (12.7 against 13.0 seconds). The memory took about 432 MB per document, against about 1,530 MB for the full cache.</p>
 <h3 id="merging-memories-offline">Merging memories offline</h3>
 <p>Questions that need two notes were our weakest point, so we tried merging related memories while the system is idle, loosely inspired by sleep. The model retells two memories from their saved states, and the retellings are encoded together as one. Both tests used SmolLM2-360M-Instruct and 2x compression.</p>
@@ -492,6 +493,59 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <tr><td>Text retrieval, keyword (BM25), dated</td><td>43</td><td>34</td><td>8</td><td>1</td></tr>
 </tbody></table></div>
 <p>Fading helped latent memory (40 against 28, p = 0.008), but it did not beat text retrieval. The gap to dated retrieval is not significant either (p = 0.65). Fading was weak when a question asked for an earlier value, such as a previous record. The threshold for spotting conflicting memories also had to be tuned again for conversations.</p>
+<h3 id="searching-and-shrinking-long-documents">Searching and shrinking long documents</h3>
+<p>Two parts decide whether a long-document memory is useful: finding the right sections, and storing them in little space. Both build on published work.</p>
+<p><strong>How the search works</strong></p>
+<p>Some attention heads in a language model act as <a href="https://arxiv.org/abs/2404.15574">retrieval heads</a>: they look up relevant information in a long context. <a href="https://arxiv.org/abs/2506.09944">QRRetriever</a> and <a href="https://arxiv.org/abs/2510.02219">CoRe heads</a> use selected heads to score and rank passages. We apply the same idea to saved states. Ten heads compare the question with the stored keys of every section. We add the similarity between the question and a small embedding of each section (MiniLM). The head weights were learned from 200 questions about two development documents. Only the eight best sections are then read.</p>
+<p><strong>Test N: finding the right section</strong></p>
+<p>We checked how often the paragraph that holds the answer was among those selected. This covers the 360 Wikipedia questions from Tests H and O. We added this comparison afterwards, without running the language model again.</p>
+<div class="tw"><table>
+<thead><tr><th>Search method</th><th>Found in top 3 (of 360)</th><th>Found in top 8 (of 360)</th></tr></thead>
+<tbody>
+<tr><td>Our search, attention heads and embeddings</td><td>not recorded</td><td>350</td></tr>
+<tr><td>Keyword (BM25)</td><td>325</td><td>347</td></tr>
+<tr><td>Embeddings (MiniLM)</td><td>302</td><td>329</td></tr>
+<tr><td>Keyword and embeddings combined</td><td>327</td><td>349</td></tr>
+</tbody></table></div>
+<p>With the same number of sections, our search is as good as combined text search, not better. On the 200 development questions, using heads chosen on the other document, heads alone found 187, heads with embeddings 196 and combined text search 195. Text retrieval read only three paragraphs in Tests G and H, so part of the accuracy gap there may come from reading less. We have not tested text retrieval with eight paragraphs, which would also take longer to read.</p>
+<p><strong>How the compression works</strong></p>
+<p>The recipe follows <a href="https://arxiv.org/abs/2511.01815">KVTC</a>, which applies ideas from media compression to key-value caches: remove repetition with principal component analysis, round the result, then give frequent values short codes. We made these choices:</p>
+<ul>
+<li><strong>Four neighbouring layers are coded together</strong>, because they carry similar information. <a href="https://arxiv.org/abs/2503.18893">xKV</a> also groups layers.</li>
+<li><strong>Errors are weighted by their effect on the model</strong>, so directions that matter little are rounded more.</li>
+<li><strong>Each section is coded separately</strong>, so a question only unpacks the sections it reads.</li>
+</ul>
+<p><strong>Test O: smaller files</strong></p>
+<p>Twelve documents of 8,100 to 15,100 tokens from SQuAD and QASPER, with 252 questions. None had been used in our earlier tests. We fixed the main setting and the success rule in advance. All versions come from the same reading of the document and use eight sections. Times are medians.</p>
+<div class="tw"><table>
+<thead><tr><th>Stored as</th><th>Mean size per document</th><th>Correct (of 252)</th><th>Difference (95% interval)</th><th>Time to first token</th></tr></thead>
+<tbody>
+<tr><td>4-bit, as in Test H</td><td>428 MB</td><td>207</td><td></td><td>2.4 s</td></tr>
+<tr><td>Transform-coded, main setting</td><td>44 MB</td><td>203</td><td>−1.6 points (−3.6 to +1.2)</td><td>2.3 s</td></tr>
+<tr><td>Transform-coded, milder setting</td><td>80 MB</td><td>200</td><td>−2.8 points (−6.1 to +0.4)</td><td>2.7 s</td></tr>
+</tbody></table></div>
+<p>The files became 9.7 times smaller. We had decided to call accuracy preserved only if the interval stayed above −5 points. The main setting passed and the milder one did not, although the two do not differ clearly. A small loss is still likely: on 140 development questions both settings gave 107 correct answers, against 110. Some lost answers were real errors in detail, such as “eight” instead of “four”.</p>
+<p>On a third of the questions we also timed combined text retrieval. It needed 5.1 seconds to the first token, against 2.3 for the compressed memory. Complete answers took about the same time (10.7 against 9.9 seconds).</p>
+<p><strong>Advantages</strong></p>
+<ul>
+<li>About 34 times less space than the full cache (roughly 1,520 MB per document), and 9.7 times less than our own 4-bit files.</li>
+<li>Unpacking did not delay the first word in our test, because only the needed sections are opened.</li>
+<li>Compressing a document adds about 9 seconds, and the model itself is not changed.</li>
+</ul>
+<p><strong>Disadvantages</strong></p>
+<ul>
+<li>A shared file of 173 MB is needed once per model. Counting it, the saving over 4-bit files is about 2 times for one document and 7 times for ten.</li>
+<li>Fine details can be lost, and we cannot yet predict which ones.</li>
+<li>The shared file was built from 14 English documents from the same two sources as the test. Other languages, code and other models are untested.</li>
+<li>Reading the document the first time still took 2 to 4 minutes on a CPU.</li>
+<li>Text remains about a thousand times smaller and needs none of this.</li>
+</ul>
+<p><strong>What did not work as well</strong></p>
+<ul>
+<li><strong>General-purpose compression:</strong> on one 4-bit layer, zlib and Zstandard saved only 8 to 9%.</li>
+<li><strong>3-bit storage:</strong> it saved far less space and changed the model’s answers more than the coded version did, in a trial with eight questions.</li>
+<li><strong>Stronger coding:</strong> at about 16 and 24 times smaller, the model answered 22 and 21 of the first 34 development questions, against 24. We stopped that trial early.</li>
+</ul>
 <h3 id="smaller-trials">Smaller trials</h3>
 <p>Most of these used development questions or few examples, so they guided our choices but prove little.</p>
 <ul>
@@ -505,9 +559,9 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 
 <h2 id="limitations">Limitations</h2>
 <ul>
-<li><strong>Size:</strong> latent memory takes thousands of times more space than text. A 1,100-token document took 23.5 MB with the larger model, against about 4 KB as text. For an equal storage budget, text wins clearly.</li>
+<li><strong>Size:</strong> latent memory takes thousands of times more space than text. At 4 bits and 2x compression, a 1,100-token document took 23.5 MB with the larger model, against about 4 KB as text. Transform coding narrows the gap to about a thousand times for long documents. For an equal storage budget, text wins clearly.</li>
 <li><strong>Slow to write:</strong> turning a document into a memory took about 1.5 minutes for the shorter real documents and between 3 and 12 minutes for the longer ones on a CPU. It pays off only when the same document is asked about many times.</li>
-<li><strong>Test data:</strong> Tests A to E used generated notes, and in Tests A to D these share exact words with the questions, which favours keyword retrieval. The set used to tune recall came from the same templates. Tests F to H used real text, but only 31 documents and 283 questions. Tests I to L used generated notes, and Test L assumes that what was asked before will be asked again.</li>
+<li><strong>Test data:</strong> Tests A to E used generated notes, and in Tests A to D these share exact words with the questions, which favours keyword retrieval. The set used to tune recall came from the same templates. Tests F to H and O used real text, but only 43 documents and 535 questions, all chosen because the document answers them. Tests I to L used generated notes, and Test L assumes that what was asked before will be asked again.</li>
 <li><strong>Scoring of conversations:</strong> in Test M an AI model (Claude) scored the answers without seeing which method gave them. No person checked the scores. We split the questions into current, earlier and no answer after seeing the results.</li>
 <li><strong>Keyword retrieval only:</strong> Tests I to M compare against keyword retrieval. Semantic or combined retrieval might do better.</li>
 <li><strong>Reinforcement is only partly tested:</strong> the conversations contain no repeated use, so we could not test it there.</li>
@@ -518,18 +572,19 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <li><strong>Privacy:</strong> discarding the text does not make a memory private. The saved states should be treated as if the content could be recovered.</li>
 </ul>
 <h2 id="what-could-be-improved">What could be improved</h2>
-<p>We have not tested these ideas. They are listed in the order we would try them.</p>
+<p>These are the next steps we would try, in order. Except where noted, they are untested.</p>
 <ul>
-<li><strong>Smaller files:</strong> size is the biggest weakness. Different parts of the model may tolerate different precision, so some could use fewer than 4 bits. Lossless compression could be added on top.</li>
+<li><strong>A smaller shared file:</strong> the 173 MB file could be stored with lower precision. The coding should also be tested on other languages, code and models.</li>
 <li><strong>Better storage layout:</strong> the states could be saved in small blocks, with a light database holding their addresses and dates, so that only the needed sections are read. A database or hash store would not shrink the data by itself. Hashing only avoids saving identical blocks twice.</li>
 <li><strong>Rebuilding rarely used memories:</strong> the system could keep only the text of memories that are seldom used and recreate their states when needed. This could save the most space, but it gives up the idea of discarding the text and makes the first answer slow.</li>
-<li><strong>Better reinforcement:</strong> when a fact changes, the new memory could inherit the strength of the old one. The choice of what to keep could combine how often and how recently a memory was used.</li>
+<li><strong>Better reinforcement:</strong> when a fact changes, the new memory could inherit the strength of the old one. The choice of what to keep could combine how often and how recently a memory was used. Our first tests of this gave mixed results, and we will report them separately.</li>
 <li><strong>Questions about the past:</strong> the system should notice when a question asks for an earlier value and then prefer the older memory.</li>
 <li><strong>Combining memories:</strong> the model often finds both memories but uses only one. Encoding related notes together when they are written may help.</li>
 <li><strong>Stronger tests:</strong> more models, a GPU, more real conversations and scores checked by people.</li>
 </ul>
 <h2 id="related-work">Related work</h2>
 <p>Most of the individual ideas have been published. What we are exploring is their combination: persistent latent memories whose strength changes with time and use and directly sets their influence on attention. We have not found this combination in a brief literature search, which was not a systematic review.</p>
+<p><strong>Latent memory and forgetting</strong></p>
 <ul>
 <li><a href="https://hazyresearch.stanford.edu/blog/2025-06-08-cartridges">Cartridges</a> trains small, reusable key-value caches for long documents.</li>
 <li><a href="https://arxiv.org/pdf/2609.35621">Cartridges++</a> reduces the harm such caches cause on unrelated questions.</li>
@@ -537,6 +592,20 @@ i.m{background:var(--accent)}i.o{background:var(--text-faint)}
 <li><a href="https://arxiv.org/pdf/2607.10582">MemDecay</a> uses time decay to choose which cache entries to evict within a single context.</li>
 <li><a href="https://arxiv.org/html/2601.18642v2">FadeMem</a> gives agent memories decay and reinforcement, and stores them as text.</li>
 <li><a href="https://arxiv.org/html/2603.22329">Trained Persistent Memory</a> adds a trained latent memory to a frozen model.</li>
+</ul>
+<p><strong>Compressing key-value caches</strong></p>
+<ul>
+<li><a href="https://arxiv.org/abs/2511.01815">KVTC</a> combines principal component analysis, adaptive quantization and entropy coding, and reports up to 20 times smaller caches. Our method is a variant of it. The ratios should not be compared directly, because the models, tasks and baselines differ.</li>
+<li><a href="https://arxiv.org/abs/2310.07240">CacheGen</a> encodes caches into compact streams so they load faster over a network, and reports 3.5 to 4.3 times smaller caches.</li>
+<li><a href="https://arxiv.org/abs/2402.02750">KIVI</a> stores caches at 2 bits by treating keys and values differently. Our simpler 2-bit storage lost accuracy.</li>
+<li><a href="https://arxiv.org/abs/2503.18893">xKV</a> finds a shared low-rank space across groups of layers and reports up to 8 times compression.</li>
+<li><a href="https://arxiv.org/abs/2610.17970">AlignPred</a> targets caches kept for hours or days by long-running agents, and controls the reconstruction error.</li>
+</ul>
+<p><strong>Searching with attention and reusing caches</strong></p>
+<ul>
+<li><a href="https://arxiv.org/abs/2404.15574">Retrieval heads</a> shows that a small share of attention heads does most of the looking up in long contexts.</li>
+<li><a href="https://arxiv.org/abs/2506.09944">QRRetriever</a> and <a href="https://arxiv.org/abs/2510.02219">CoRe heads</a> choose such heads to retrieve or re-rank passages.</li>
+<li><a href="https://arxiv.org/abs/2502.16002">KVLink</a> precomputes a cache for each document and joins the caches of the retrieved ones.</li>
 </ul>
 <h2 id="status">Status</h2>
 <p>The code is not public, but question-by-question results are <a href="https://github.com/nerezo/memories-that-fade">available on GitHub</a>. We are interested in hearing from people who work on model memory, cache compression or long-running agents.</p>
